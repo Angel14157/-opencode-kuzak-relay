@@ -1,0 +1,4 @@
+# Cloud Relay - solo stdlib + opcional google-genai
+google-genai>=1.0.0
+python-dotenv>=1.0
+# Para QR local (opcional): qrcode[pil]

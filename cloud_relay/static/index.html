@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Asistente • Móvil</title>
+<link rel="manifest" href="manifest.json">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#0f172a;--card:#1e293b;--border:#334155;--accent:#38bdf8;--accent2:#818cf8;--text:#f1f5f9;--muted:#94a3b8;--ok:#22c55e;--err:#ef4444}
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;background:var(--bg);color:var(--text);height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+header{padding:10px 12px;background:linear-gradient(135deg,#0f172a,#1e293b);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header h1{font-size:15px;font-weight:700;display:flex;align-items:center;gap:6px}
+header small{color:var(--muted);font-size:11px}
+.pill{font-size:10px;padding:3px 7px;border-radius:999px;background:#0b1224;border:1px solid var(--border);color:var(--muted)}
+.pill.ok{color:var(--ok);border-color:#14532d;background:#052e16}
+.controls{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+select, .icon-btn{padding:6px 8px;border-radius:999px;border:1px solid var(--border);background:#0b1224;color:var(--text);font-size:11px;cursor:pointer}
+select{max-width:160px}
+.icon-btn:active{transform:scale(.96)}
+#login{flex:1;display:flex;align-items:center;justify-content:center;padding:24px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:22px;width:100%;max-width:380px;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+.card h2{font-size:18px;margin-bottom:6px}
+.card p{color:var(--muted);font-size:13px;margin-bottom:16px}
+.input{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:#0b1224;color:var(--text);font-size:16px;outline:none}
+.input:focus{border-color:var(--accent)}
+.btn{width:100%;margin-top:12px;padding:12px 14px;border-radius:12px;border:0;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#0f172a;font-weight:700;font-size:15px;cursor:pointer}
+.hint{margin-top:10px;font-size:11px;color:var(--muted);text-align:center}
+#app{flex:1;display:none;flex-direction:column;overflow:hidden}
+#history{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:10px;scroll-behavior:smooth}
+.bubble{max-width:88%;padding:11px 13px;border-radius:18px;line-height:1.45;font-size:14px;word-wrap:break-word;white-space:pre-wrap}
+.bubble.user{align-self:flex-end;background:linear-gradient(135deg,#38bdf8,#818cf8);color:#0f172a;border-bottom-right-radius:6px}
+.bubble.assistant{align-self:flex-start;background:var(--card);border:1px solid var(--border);border-bottom-left-radius:6px}
+.bubble.system{align-self:center;background:#0b1224;border:1px dashed var(--border);color:var(--muted);font-size:12px;border-radius:12px}
+.meta{font-size:10px;color:var(--muted);margin-top:3px}
+.composer{padding:10px 12px 12px;background:var(--card);border-top:1px solid var(--border);display:flex;gap:8px;align-items:flex-end}
+.composer textarea{flex:1;min-height:44px;max-height:120px;resize:none;padding:11px 13px;border-radius:14px;border:1px solid var(--border);background:#0b1224;color:var(--text);font-size:16px;outline:none}
+.send{width:44px;height:44px;border-radius:14px;border:0;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#0f172a;font-size:18px;cursor:pointer;flex-shrink:0}
+.send:disabled{opacity:.5}
+.empty{flex:1;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;color:var(--muted);text-align:center;padding:24px}
+.empty b{color:var(--text)}
+.model-row{padding:8px 12px;background:#0b1224;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center}
+.model-row label{font-size:11px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Asistente <span class="pill ok" id="modePill">PWA</span></h1>
+    <small id="subtitle">kuzak • nunca expira</small>
+  </div>
+  <div class="controls">
+    <select id="modelSel" title="Modelo"><option value="">Cargando modelos...</option></select>
+    <button class="icon-btn" id="reloadBtn" title="Recargar historial">↻</button>
+    <button class="icon-btn" id="statusBtn" title="Estado">●</button>
+    <button class="icon-btn" id="logoutBtn" style="display:none">Salir</button>
+  </div>
+</header>
+<div class="model-row" id="modelRow" style="display:none">
+  <label>Modelo:</label>
+  <select id="modelSel2" style="flex:1"></select>
+  <span id="modelHint" style="font-size:10px;color:var(--muted)"></span>
+</div>
+
+<div id="login">
+  <div class="card">
+    <h2>Acceso privado</h2>
+    <p>Ingresa <b>kuzak</b> para ver tus conversaciones de la PC y continuarlas desde el móvil. Puedes elegir modelo arriba.</p>
+    <input id="pwd" class="input" type="password" placeholder="Contraseña" autocomplete="current-password">
+    <button id="loginBtn" class="btn">Entrar →</button>
+    <div class="hint">Link permanente • Si usas VPN, usa la IP que te muestra la PC</div>
+    <div id="loginErr" style="margin-top:10px;color:var(--err);font-size:13px;display:none"></div>
+  </div>
+</div>
+
+<div id="app">
+  <div id="history"></div>
+  <div class="composer">
+    <textarea id="msg" rows="1" placeholder="Escribe un mensaje..."></textarea>
+    <button id="sendBtn" class="send">➤</button>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const historyEl = $('#history'), msgEl=$('#msg'), pwdEl=$('#pwd'), loginEl=$('#login'), appEl=$('#app'), logoutBtn=$('#logoutBtn'), statusBtn=$('#statusBtn'), modelSel=$('#modelSel'), modelSel2=$('#modelSel2');
+let token = localStorage.getItem('companion_token') || '';
+let authed=false, currentModel = localStorage.getItem('companion_model') || '';
+
+if(token==='kuzak') tryAutoLogin();
+
+async function tryAutoLogin(){
+  try{
+    const r=await fetch(`./api/history?limit=1&token=${encodeURIComponent(token)}`);
+    if(r.ok){authed=true;showApp();await Promise.all([loadHistory(),loadModels()]);}
+  }catch(e){}
+}
+
+function showApp(){
+  loginEl.style.display='none';appEl.style.display='flex';logoutBtn.style.display='inline-block';
+  $('#subtitle').textContent='Conectado • '+ (currentModel||'auto') +' • kuzak';
+  statusBtn.style.color='#22c55e';
+}
+
+function showLogin(msg){
+  loginEl.style.display='flex';appEl.style.display='none';logoutBtn.style.display='none';
+  if(msg){const e=$('#loginErr');e.textContent=msg;e.style.display='block';}
+}
+
+$('#loginBtn').onclick=async()=>{
+  const p=pwdEl.value.trim(); if(!p) return showLogin('Ingresa kuzak');
+  try{
+    const r=await fetch('./api/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p})});
+    const j=await r.json(); if(!r.ok||!j.ok) throw new Error(j.error||'Incorrecta');
+    token=p;localStorage.setItem('companion_token',token);document.cookie=`token=${token}; Path=/; Max-Age=315360000`;
+    authed=true;showApp();await Promise.all([loadHistory(),loadModels()]);
+  }catch(e){
+    try{const r2=await fetch(`./api/history?limit=1&token=${encodeURIComponent(p)}`);if(r2.ok){token=p;localStorage.setItem('companion_token',token);authed=true;showApp();await Promise.all([loadHistory(),loadModels()]);return;}}catch(_){}
+    showLogin(e.message);
+  }
+};
+pwdEl.addEventListener('keydown',e=>{if(e.key==='Enter')$('#loginBtn').click();});
+logoutBtn.onclick=()=>{token='';authed=false;localStorage.removeItem('companion_token');historyEl.innerHTML='';showLogin();};
+$('#reloadBtn').onclick=loadHistory;
+
+async function loadModels(){
+  if(!token) return;
+  try{
+    const r=await fetch(`./api/models?token=${encodeURIComponent(token)}`,{headers:{'Authorization':'Bearer '+token}});
+    const j=await r.json(); if(!r.ok) throw new Error(j.error);
+    const models=j.models||[];
+    const opts=models.map(m=>`<option value="${m.id}">${m.label}</option>`).join('');
+    modelSel.innerHTML=opts; modelSel2.innerHTML=opts;
+    // restaurar selección
+    if(currentModel) {modelSel.value=currentModel; modelSel2.value=currentModel;}
+    else if(models[0]) {currentModel=models[0].id; modelSel.value=currentModel; modelSel2.value=currentModel;}
+    $('#modelRow').style.display='flex';
+    $('#modelHint').textContent = models.length+' modelos';
+    // guardar al cambiar
+    const onChange=(e)=>{currentModel=e.target.value; localStorage.setItem('companion_model',currentModel); modelSel.value=currentModel; modelSel2.value=currentModel; $('#subtitle').textContent='Conectado • '+currentModel+' • kuzak';};
+    modelSel.onchange=onChange; modelSel2.onchange=onChange;
+  }catch(e){modelSel.innerHTML='<option>auto</option>';}
+}
+
+async function loadHistory(){
+  if(!token) return;
+  historyEl.innerHTML='<div class="empty"><b>Cargando conversaciones...</b><span>De la PC</span></div>';
+  try{
+    const r=await fetch(`./api/history?limit=100&token=${encodeURIComponent(token)}`,{headers:{'Authorization':'Bearer '+token}});
+    const j=await r.json(); if(!r.ok) throw new Error(j.error);
+    renderHistory(j.history||[]);
+  }catch(e){historyEl.innerHTML=`<div class="bubble system">⚠️ ${e.message}</div>`;}
+}
+
+function renderHistory(items){
+  historyEl.innerHTML='';
+  if(!items.length){historyEl.innerHTML=`<div class="empty"><div style="font-size:36px">💬</div><b>Sin conversaciones aún</b><span>Todo lo que hables en la PC aparece aquí.<br>Escribe abajo para continuar.</span></div>`;return;}
+  for(const it of items) addBubble(it.content,it.role,false);
+  scrollToBottom();
+}
+function addBubble(text,role,doScroll=true){
+  const d=document.createElement('div');d.className='bubble '+(role==='user'?'user':role==='system'?'system':'assistant');d.textContent=text;historyEl.appendChild(d);
+  const m=document.createElement('div');m.className='meta';m.textContent=(role==='user'?'Tú':'Asistente')+' • '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});m.style.alignSelf=role==='user'?'flex-end':'flex-start';historyEl.appendChild(m);
+  if(doScroll) scrollToBottom();
+}
+function scrollToBottom(){historyEl.scrollTop=historyEl.scrollHeight;}
+
+async function sendMessage(){
+  const text=msgEl.value.trim(); if(!text) return;
+  if(!authed||!token) return showLogin('Sesión expirada, ingresa kuzak');
+  addBubble(text,'user'); msgEl.value=''; msgEl.style.height='44px';
+  const thinking=document.createElement('div');thinking.className='bubble assistant';thinking.textContent='… pensando ('+(currentModel||'auto')+')';thinking.id='thinking';historyEl.appendChild(thinking);scrollToBottom();
+  $('#sendBtn').disabled=true;
+  try{
+    const r=await fetch('./api/chat',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify({text,token,model:currentModel})});
+    const j=await r.json(); document.getElementById('thinking')?.remove();
+    if(!r.ok) throw new Error(j.error||'Error');
+    addBubble(j.response||'(sin respuesta)','assistant');
+    if(j.model) {$('#subtitle').textContent='Usado: '+j.model;}
+  }catch(e){document.getElementById('thinking')?.remove();addBubble('❌ '+e.message,'system');}
+  finally{$('#sendBtn').disabled=false;scrollToBottom();msgEl.focus();}
+}
+$('#sendBtn').onclick=sendMessage;
+msgEl.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMessage();}});
+msgEl.addEventListener('input',()=>{msgEl.style.height='auto';msgEl.style.height=Math.min(msgEl.scrollHeight,120)+'px';});
+statusBtn.onclick=async()=>{if(!token)return;try{const r=await fetch(`./api/status?token=${encodeURIComponent(token)}`,{headers:{'Authorization':'Bearer '+token}});const j=await r.json();alert(JSON.stringify(j.status||j,null,2));}catch(e){alert(e.message);}};
+</script>
+</body>
+</html>
