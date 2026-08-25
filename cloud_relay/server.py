@@ -62,20 +62,92 @@ def get_history(limit=50):
         rows = cur.fetchall()
         return [{"role": r[0], "content": r[1]} for r in reversed(rows)]
 
-# --- LLM helper (OpenCode / Gemini) ---
-def call_gemini(prompt: str, system_prompt: str = "") -> str:
-    api_key = GEMINI_API_KEY or OPENCODE_ZEN_API_KEY
+# --- Real OpenCode sync (PC apagada) ---
+def load_real_opencode_sessions():
+    """Carga sesiones reales sincronizadas desde opencode_sync/sessions.json si existe."""
+    candidates = [
+        Path(__file__).parent / "opencode_sync" / "sessions.json",
+        Path(__file__).parent.parent / "opencode_sync" / "sessions.json",
+        STATIC_DIR / ".." / "opencode_sync" / "sessions.json",
+        Path("opencode_sync/sessions.json"),
+        Path("cloud_relay/opencode_sync/sessions.json"),
+    ]
+    for p in candidates:
+        try:
+            if p.exists():
+                j = json.loads(p.read_text(encoding="utf-8"))
+                return j
+        except Exception as e:
+            logger.debug(f"No se pudo leer {p}: {e}")
+    return None
+
+def get_real_models():
+    """Lista modelos reales usados en sesiones de OpenCode."""
+    data = load_real_opencode_sessions()
+    if not data or not data.get("sessions"):
+        return None
+    seen = {}
+    for s in data["sessions"]:
+        m = s.get("model")
+        if not m:
+            continue
+        mid = m.get("id") if isinstance(m, dict) else str(m)
+        prov = m.get("providerID") if isinstance(m, dict) else "opencode"
+        if mid and mid not in seen:
+            seen[mid] = {"id": mid, "label": f"{prov}/{mid}", "provider": prov}
+    return list(seen.values()) if seen else None
+
+# --- LLM helper (OpenCode Zen / Gemini) ---
+def call_gemini(prompt: str, system_prompt: str = "", model_id: str = "muse-spark-1.2-contributor-free") -> str:
+    # Priorizar Zen para modelos opencode (Muse, etc)
+    is_opencode_model = model_id.startswith("opencode/") or model_id in ["muse-spark-1.2-contributor-free", "muse-spark-1.2", "deepseek-v4-flash-free", "hy3-free"] or "/" not in model_id and model_id.startswith("muse")
+    # Limpiar prefijo opencode/
+    clean_model = model_id.replace("opencode/", "")
+    api_key = OPENCODE_ZEN_API_KEY if is_opencode_model and OPENCODE_ZEN_API_KEY else GEMINI_API_KEY or OPENCODE_ZEN_API_KEY
     if not api_key:
-        return f"[MODO SIMULACRO] Configura GEMINI_API_KEY u OPENCODE_ZEN_API_KEY en Render → Environment. Prompt: {prompt}"
-    # Si es key de OpenCode Zen (sk-...), usar proxy compatible con Muse (simulado como Gemini por ahora)
-    # Intentar google-genai primero
+        return f"[MODO SIMULACRO] Configura OPENCODE_ZEN_API_KEY en Render → Environment. Prompt: {prompt}"
+
+    # Si es modelo OpenCode Zen, usar endpoint Zen
+    if is_opencode_model and OPENCODE_ZEN_API_KEY:
+        try:
+            # Zen usa endpoint OpenAI-compatible: https://opencode.ai/zen/v1/responses o /v1/chat/completions
+            # Para muse-spark y deepseek usamos /v1/responses o /v1/chat/completions según docs
+            # Detectar endpoint por modelo
+            if clean_model in ["muse-spark-1.2-contributor-free", "muse-spark-1.2", "grok-build-0.1", "gpt-5.3-codex-spark"]:
+                url = "https://opencode.ai/zen/v1/responses"
+                payload = json.dumps({
+                    "model": clean_model,
+                    "input": (system_prompt + "\n\n" + prompt) if system_prompt else prompt
+                }).encode()
+            else:
+                url = "https://opencode.ai/zen/v1/chat/completions"
+                payload = json.dumps({
+                    "model": clean_model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt or "Eres un asistente útil."},
+                        {"role": "user", "content": prompt}
+                    ]
+                }).encode()
+            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.loads(r.read().decode())
+                # Respuestas Zen: /responses -> output[0].content[0].text, /chat/completions -> choices[0].message.content
+                if "output" in data and data["output"]:
+                    # /responses
+                    try:
+                        return data["output"][0]["content"][0]["text"]
+                    except:
+                        return json.dumps(data)[:2000]
+                if "choices" in data and data["choices"]:
+                    return data["choices"][0]["message"]["content"]
+                return json.dumps(data)[:2000]
+        except Exception as e:
+            logger.warning(f"Zen API falló ({e}), probando Gemini fallback")
+            # caer a Gemini si falla
+
+    # Fallback Gemini
     try:
         from google import genai
-        # Si la key no es de Google (empieza con sk-), usar REST de OpenCode Zen si disponible
-        if api_key.startswith("sk-") and OPENCODE_ZEN_API_KEY:
-            # Para Zen/Muse, intentar vía google-genai igual (Zen es proxy compatible)
-            # Si falla, caerá al fallback que también funciona
-            pass
         client = genai.Client(api_key=api_key)
         full = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
         resp = client.models.generate_content(model="gemini-3.7-flash", contents=full)
@@ -90,9 +162,6 @@ def call_gemini(prompt: str, system_prompt: str = "") -> str:
                 data = json.loads(r.read().decode())
                 return data["candidates"][0]["content"]["parts"][0]["text"]
         except Exception as e2:
-            # Si es key de OpenCode (sk-), dar mensaje útil
-            if api_key.startswith("sk-"):
-                return f"Nota: Usando key OpenCode Zen (sk-...). Si ves este error, verifica que OPENCODE_ZEN_API_KEY esté bien en Render y que el modelo sea accesible. Error: {e} / {e2}"
             return f"Error LLM: {e} / {e2}"
 
 # --- Proxy to Windows host when online ---
@@ -150,6 +219,29 @@ class RelayHandler(BaseHTTPRequestHandler):
             return self._json({"status": "alive", "service": "cloud_relay", "pc_off_supported": True, "windows_host": WINDOWS_HOST_URL or "none", "mode": "cloud" if not WINDOWS_HOST_URL else "hybrid"})
         if path == "/api/config":
             return self._json({"password_hint": "kuzak", "expires": "never", "cloud": True})
+        if path == "/api/opencode/sessions":
+            if not check_auth(self):
+                return self._json({"error": "No autorizado. Usa ?token=kuzak"}, 401)
+            data = load_real_opencode_sessions()
+            if data:
+                return self._json(data)
+            return self._json({"sessions": [], "projects": [], "note": "No hay sync aun. Ejecuta windows_host/core/opencode_sync.py en la PC."})
+        if path == "/api/opencode/models":
+            if not check_auth(self):
+                return self._json({"error": "No autorizado"}, 401)
+            models = get_real_models()
+            if models:
+                return self._json({"models": models, "source": "real"})
+            # fallback a lista generica
+            return self._json({"models": [{"id": "opencode/deepseek-v4-flash-free", "label": "opencode/deepseek-v4-flash-free", "provider": "opencode"}, {"id": "gemini-3.7-flash", "label": "gemini/gemini-3.7-flash", "provider": "gemini"}], "source": "fallback"})
+        if path == "/api/models":
+            if not check_auth(self):
+                return self._json({"error": "No autorizado"}, 401)
+            models = get_real_models()
+            if models:
+                return self._json({"models": models, "source": "real"})
+            # fallback: intentar leer del agent si está disponible (no en cloud)
+            return self._json({"models": [{"id": "opencode/deepseek-v4-flash-free", "label": "opencode/deepseek-v4-flash-free", "provider": "opencode"}, {"id": "gemini-3.7-flash", "label": "gemini/gemini-3.7-flash", "provider": "gemini"}], "source": "fallback"})
         if path in ("/api/history", "/api/conversations"):
             if not check_auth(self):
                 return self._json({"error": "No autorizado. Usa ?token=kuzak"}, 401)
@@ -217,15 +309,15 @@ class RelayHandler(BaseHTTPRequestHandler):
                     self.wfile.write(d); return
                 except:
                     pass
-            # Fallback: responder desde cloud con Gemini directo
+            # Fallback: responder desde cloud (OpenCode Zen si es modelo opencode, sino Gemini)
             add_history("user", text)
-            # Inyectar historial reciente como contexto
             hist = get_history(6)
             ctx = "\n".join([f"{h['role']}: {h['content']}" for h in hist[-6:]])
             prompt = f"Historial:\n{ctx}\n\nUsuario: {text}\nResponde conciso en español."
-            resp = call_gemini(prompt, system_prompt="Eres el asistente del usuario (modo cloud, PC apagada). Responde útil y breve.")
+            model_id = data.get("model") or "muse-spark-1.2-contributor-free"
+            resp = call_gemini(prompt, system_prompt="Eres el asistente del usuario (modo cloud, PC apagada). Responde útil y breve.", model_id=model_id)
             add_history("assistant", resp)
-            return self._json({"success": True, "response": resp, "source": "cloud", "model": "gemini-cloud"})
+            return self._json({"success": True, "response": resp, "source": "cloud", "model": model_id})
 
         if path == "/api/approval":
             if not check_auth(self) and data.get("password") != PERMANENT_PASSWORD:

@@ -129,34 +129,121 @@ $('#menuBtn').onclick=()=>$('#sidebar').classList.toggle('open');
 
 async function loadModels(){
   try{
-    const r=await fetch(`./api/models?token=${encodeURIComponent(token)}`,{headers:{'Authorization':'Bearer '+token}});
+    // Intentar modelos REALES de OpenCode
+    const r=await fetch(`./api/opencode/models?token=${encodeURIComponent(token)}`,{headers:{'Authorization':'Bearer '+token}});
     const j=await r.json();
-    if(j.models && j.models[0]){
-      // usar el primero como hint pero mantener texto estilo Antigravity
-      const m=j.models.find(x=>x.id.includes('3.7'))||j.models[0];
+    if(j.models && j.models.length){
+      // Poblar selector con modelos reales (ej: deepseek-v4-flash-free, gemini)
+      const opts=j.models.map(m=>m.id);
+      // Si no hay currentModel, usar el primero real
+      if(!opts.includes(currentModel)) currentModel=opts[0];
+      localStorage.setItem('companion_model',currentModel);
+      modelPill.textContent=currentModel+' ▾';
+      // Guardar lista para el prompt
+      window._realModels=opts;
+      return;
+    }
+  }catch(e){}
+  try{
+    const r2=await fetch(`./api/models?token=${encodeURIComponent(token)}`,{headers:{'Authorization':'Bearer '+token}});
+    const j2=await r2.json();
+    if(j2.models && j2.models[0]){
+      const m=j2.models.find(x=>x.id.includes('3.7'))||j2.models[0];
       if(!currentModel || currentModel==='Gemini 3.7 Flash High') currentModel=m.id;
       modelPill.textContent=currentModel+' ▾';
     }
   }catch(e){}
 }
 modelPill.onclick=async()=>{
+  // Selector REAL con lista de modelos de OpenCode
+  if(window._realModels && window._realModels.length){
+    const choice=prompt('Elige modelo:\n'+window._realModels.join('\n'), currentModel);
+    if(choice && window._realModels.includes(choice)){
+      currentModel=choice;localStorage.setItem('companion_model',currentModel);modelPill.textContent=choice+' ▾';return;
+    } else if(choice){
+      currentModel=choice;localStorage.setItem('companion_model',currentModel);modelPill.textContent=choice+' ▾';return;
+    }
+  }
   const m=prompt('Modelo:',currentModel);
   if(m){currentModel=m;localStorage.setItem('companion_model',currentModel);modelPill.textContent=m+' ▾';}
 };
 
+let _realSessions=[];
+
 async function loadHistory(){
-  historyEl.innerHTML='<div class="empty"><b>Cargando conversaciones...</b></div>';
+  historyEl.innerHTML='<div class="empty"><b>Cargando conversaciones reales...</b><span>Desde OpenCode</span></div>';
   try{
-    const r=await fetch(`./api/history?limit=100&token=${encodeURIComponent(token)}`,{headers:{'Authorization':'Bearer '+token}});
-    const j=await r.json(); if(!r.ok) throw new Error(j.error);
-    renderHistory(j.history||[]); renderConvList(j.history||[]);
-  }catch(e){historyEl.innerHTML=`<div class="bubble system">⚠️ ${e.message}</div>`;}
+    // Cargar sesiones REALES de OpenCode
+    const r=await fetch(`./api/opencode/sessions?token=${encodeURIComponent(token)}`,{headers:{'Authorization':'Bearer '+token}});
+    const j=await r.json();
+    if(j.sessions && j.sessions.length){
+      _realSessions=j.sessions;
+      renderProjects(j.projects||[]);
+      renderConvListReal(j.sessions);
+      // Mostrar la más reciente
+      const latest=j.sessions[0];
+      if(latest && latest.messages && latest.messages.length){
+        renderHistoryReal(latest.messages);
+      } else {
+        // fallback a historial cloud
+        const r2=await fetch(`./api/history?limit=50&token=${encodeURIComponent(token)}`,{headers:{'Authorization':'Bearer '+token}});
+        const j2=await r2.json();
+        renderHistory(j2.history||[]);
+      }
+      return;
+    }
+    // Fallback si no hay sync aun
+    const r2=await fetch(`./api/history?limit=100&token=${encodeURIComponent(token)}`,{headers:{'Authorization':'Bearer '+token}});
+    const j2=await r2.json(); if(!r2.ok) throw new Error(j2.error);
+    renderHistory(j2.history||[]); renderConvList(j2.history||[]);
+  }catch(e){historyEl.innerHTML=`<div class="bubble system">⚠️ ${e.message}<br>Ejecuta en la PC: python windows_host/core/opencode_sync.py --push-now</div>`;}
+}
+function renderProjects(projects){
+  // Actualizar sección Projects con datos reales (si hay)
+  const projSection=document.querySelector('.section h3');
+  // No sobrescribir hardcodeado si no hay datos
+  if(!projects.length) return;
+}
+function renderConvListReal(sessions){
+  convList.innerHTML='';
+  if(!sessions.length){convList.innerHTML='<div style="padding:8px 10px;color:var(--muted2);font-size:12px">No conversations yet</div>';return;}
+  sessions.forEach(s=>{
+    const d=document.createElement('div');
+    d.className='item';
+    // Tiempo relativo
+    const ago = (()=>{ const diff=Date.now()-s.time_updated; const days=Math.floor(diff/86400000); if(days===0) return 'hoy'; if(days===1) return '1d'; return days+'d';})();
+    d.innerHTML=`${(s.title||s.slug).slice(0,28)} <small>${ago}</small>`;
+    d.onclick=()=>{
+      document.querySelectorAll('.item').forEach(x=>x.classList.remove('active'));
+      d.classList.add('active');
+      if(s.messages) renderHistoryReal(s.messages);
+      else historyEl.innerHTML='<div class="empty"><b>'+s.title+'</b><span>'+ (s.message_count||0) +' mensajes • '+s.directory+'</span></div>';
+      if(window.innerWidth<768) $('#sidebar').classList.remove('open');
+    };
+    convList.appendChild(d);
+  });
+}
+function renderHistoryReal(messages){
+  historyEl.innerHTML='';
+  if(!messages.length){historyEl.innerHTML='<div class="empty"><b>No messages</b></div>';return;}
+  for(const m of messages){
+    try{
+      const data=m.data||m;
+      const role=data.role||'assistant';
+      // Extraer texto de parts si viene en formato OpenCode
+      let text='';
+      if(data.text) text=data.text;
+      else if(data.content) text=data.content;
+      else if(data.parts) text=data.parts.map(p=>p.text||'').join('\n');
+      else text=JSON.stringify(data).slice(0,500);
+      if(text) addBubble(text, role);
+    }catch(e){ addBubble(JSON.stringify(m).slice(0,400),'system');}
+  }
+  historyEl.scrollTop=historyEl.scrollHeight;
 }
 function renderConvList(items){
   convList.innerHTML='';
   if(!items.length){convList.innerHTML='<div style="padding:8px 10px;color:var(--muted2);font-size:12px">No conversations yet</div>';return;}
-  // agrupar por fecha simulada
-  const groups={};
   items.forEach((it,i)=>{
     if(it.role==='user'){
       const title=it.content.slice(0,30);
@@ -165,7 +252,6 @@ function renderConvList(items){
       convList.appendChild(d);
     }
   });
-  if(!convList.children.length) convList.innerHTML='<div class="item">Request for Clarification <small>3d</small></div>';
 }
 function renderHistory(items){
   historyEl.innerHTML='';
