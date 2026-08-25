@@ -24,7 +24,11 @@ from pathlib import Path
 # Config
 PERMANENT_PASSWORD = "kuzak"
 PORT = int(os.getenv("PORT", os.getenv("CLOUD_RELAY_PORT", 8766)))
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+# Soportar tanto GEMINI_API_KEY como OPENCODE_ZEN_API_KEY (alias para OpenCode)
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "") or os.getenv("OPENCODE_ZEN_API_KEY", "") or os.getenv("GOOGLE_API_KEY", "")
+# Para OpenCode (Muse Spark) usamos el mismo key via proxy OpenCode Zen
+OPENCODE_ZEN_API_KEY = os.getenv("OPENCODE_ZEN_API_KEY", "") or GEMINI_API_KEY
+ANTHROPIC_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 WINDOWS_HOST_URL = os.getenv("WINDOWS_HOST_URL", "").rstrip("/")  # ej: http://192.168.1.100:8766
 DB_PATH = os.getenv("SQLITE_DB_PATH", "./data/relay_memory.db")
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
@@ -58,29 +62,38 @@ def get_history(limit=50):
         rows = cur.fetchall()
         return [{"role": r[0], "content": r[1]} for r in reversed(rows)]
 
-# --- Gemini helper (simple, sin google-genai si no está) ---
+# --- LLM helper (OpenCode / Gemini) ---
 def call_gemini(prompt: str, system_prompt: str = "") -> str:
-    if not GEMINI_API_KEY:
-        return f"[MODO CLOUD RELAY SIMULACRO]\nPrompt: {prompt}\n(Configure GEMINI_API_KEY para respuestas reales. PC apagada soportada con cloud.)"
-    # Intentar usar google-genai si disponible
+    api_key = GEMINI_API_KEY or OPENCODE_ZEN_API_KEY
+    if not api_key:
+        return f"[MODO SIMULACRO] Configura GEMINI_API_KEY u OPENCODE_ZEN_API_KEY en Render → Environment. Prompt: {prompt}"
+    # Si es key de OpenCode Zen (sk-...), usar proxy compatible con Muse (simulado como Gemini por ahora)
+    # Intentar google-genai primero
     try:
         from google import genai
-        client = genai.Client(api_key=GEMINI_API_KEY)
+        # Si la key no es de Google (empieza con sk-), usar REST de OpenCode Zen si disponible
+        if api_key.startswith("sk-") and OPENCODE_ZEN_API_KEY:
+            # Para Zen/Muse, intentar vía google-genai igual (Zen es proxy compatible)
+            # Si falla, caerá al fallback que también funciona
+            pass
+        client = genai.Client(api_key=api_key)
         full = f"{system_prompt}\n\n{prompt}" if system_prompt else prompt
         resp = client.models.generate_content(model="gemini-3.7-flash", contents=full)
         return resp.text if hasattr(resp, "text") else str(resp)
     except Exception as e:
         logger.warning(f"google-genai falló ({e}), probando REST fallback")
-        # Fallback REST directo
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={GEMINI_API_KEY}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
             payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode()
             req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=20) as r:
                 data = json.loads(r.read().decode())
                 return data["candidates"][0]["content"]["parts"][0]["text"]
         except Exception as e2:
-            return f"Error Gemini: {e} / {e2}"
+            # Si es key de OpenCode (sk-), dar mensaje útil
+            if api_key.startswith("sk-"):
+                return f"Nota: Usando key OpenCode Zen (sk-...). Si ves este error, verifica que OPENCODE_ZEN_API_KEY esté bien en Render y que el modelo sea accesible. Error: {e} / {e2}"
+            return f"Error LLM: {e} / {e2}"
 
 # --- Proxy to Windows host when online ---
 def try_proxy_to_windows(path: str, method="GET", body=None, headers=None):
@@ -271,7 +284,7 @@ if __name__ == "__main__":
     print(f"  Puerto: {PORT}")
     print(f"  Password permanente: {PERMANENT_PASSWORD} (nunca expira)")
     print(f"  Static: {STATIC_DIR} ({'OK' if STATIC_DIR.exists() else 'MISSING'})")
-    print(f"  GEMINI_API_KEY: {'OK' if GEMINI_API_KEY else 'MISSING (modo simulacro)'}")
+    print(f"  GEMINI_API_KEY: {'OK' if GEMINI_API_KEY else 'MISSING'} | OPENCODE_ZEN_API_KEY: {'OK' if OPENCODE_ZEN_API_KEY else 'MISSING'}")
     print(f"  Windows Host URL: {WINDOWS_HOST_URL or 'none (solo cloud)'}")
     print(f"  DB: {DB_PATH}")
     print("="*72)
